@@ -7,6 +7,15 @@ This gem follows a `{LIBPNG_VERSION}.{LIBPNG_RUBY_ITERATION}` version
 scheme. `LIBPNG_VERSION` is the upstream libpng release; `ITERATION`
 bumps for Ruby-side changes and resets to 0 when LIBPNG_VERSION bumps.
 
+## [1.6.58.7] - 2026-12-26
+
+### Changed
+- CI: Ruby 4.1 is now tested on `ubuntu-latest` and `macos-latest` (the
+  shared matrix excludes Windows until ruby/setup-ruby ships a Windows
+  4.1 build).
+- CI: every `ruby/setup-ruby@master` reference is now the floating
+  `ruby/setup-ruby@v1` (v1.350.0+ ships the Ruby 4.1.0 builds).
+
 ## [1.6.58.6] - 2026-07-26
 
 ### Changed
