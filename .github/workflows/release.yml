@@ -112,8 +112,15 @@ jobs:
           if [[ -n "${SHA}" && "${SHA}" != "${{ github.sha }}" ]]; then
             git push origin "HEAD:${{ github.event.repository.default_branch }}"
           fi
-          git tag "v${NEW_VERSION}" "${SHA}"
-          git push origin "v${NEW_VERSION}"
+          # A re-dispatch (bump-type=current) after a failed build re-uses the
+          # tag the first attempt created; the publish step is idempotent, the
+          # tag push has to be too.
+          if git ls-remote --exit-code --tags origin "refs/tags/v${NEW_VERSION}" >/dev/null 2>&1; then
+            echo "tag v${NEW_VERSION} already exists; skipping tag creation"
+          else
+            git tag "v${NEW_VERSION}" "${SHA}"
+            git push origin "v${NEW_VERSION}"
+          fi
 
   build:
     needs: bump
