@@ -194,10 +194,15 @@ jobs:
   # ELF binaries; on this arm64 runner they run transparently via
   # binfmt_misc + qemu-user-static. Verification (dockerharmony) runs
   # natively because the arm64 rootfs matches the host architecture.
+  #
+  # Informational while OpenHarmony's daily_build CDN refuses the LLVM-19
+  # snapshot downloads (HTTP 403 since the 2026-11-01 build was purged);
+  # remove continue-on-error once setup-ndk.sh can download a toolchain.
   build_ohos:
     name: build aarch64-linux-ohos (NDK)
     runs-on: ubuntu-24.04-arm
     needs: prepare
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v4
 
