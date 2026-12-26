@@ -236,9 +236,15 @@ jobs:
           path: pkg/*.gem
 
   # OHOS NDK cross-compile. See build.yml's build_ohos job for full notes.
+  #
+  # Informational while OpenHarmony's daily_build CDN refuses the LLVM-19
+  # snapshot downloads (HTTP 403 since the 2026-11-01 build was purged): the
+  # other platform gems still publish. Remove this once setup-ndk.sh can
+  # download a toolchain again.
   build_ohos:
     needs: bump
     if: always() && !cancelled() && !failure() && (needs.bump.result == 'success' || needs.bump.result == 'skipped')
+    continue-on-error: true
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
