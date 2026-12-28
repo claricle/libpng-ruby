@@ -73,8 +73,10 @@ verify_sha "$WORK/llvm.tar.gz" "$LLVM_SOURCE_SHA256"
 
 # Daily_build LLVM-19 tarballs ship llvm-linux-x86_64.tar.gz + ohos-sysroot.tar.gz
 # at the top level; the compiler-mirror clang tarball is the SDK-shaped tree
-# behind one top-level directory.
-if tar -tzf "$WORK/llvm.tar.gz" | grep -qE '^\./?(llvm-linux-x86_64|ohos-sysroot)\.tar\.gz$'; then
+# behind one top-level directory. (Empty the list into a file: piping tar to
+# `grep -q` would trip `set -o pipefail` via tar's SIGPIPE.)
+tar -tzf "$WORK/llvm.tar.gz" > "$WORK/llvm.list"
+if grep -qE '^\./?(llvm-linux-x86_64|ohos-sysroot)\.tar\.gz$' "$WORK/llvm.list"; then
   echo "toolchain-pack: extracting daily_build LLVM-19 layout"
   mkdir -p "$STAGE/llvm-19"
   tar -xzf "$WORK/llvm.tar.gz" -C "$STAGE/llvm-19"

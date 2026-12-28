@@ -37,8 +37,10 @@ mkdir -p "$OUT"
 
 # Cross-compile the smoke-test. rpath=$ORIGIN lets the binary find the
 # .so in its own dir at runtime. -lz is intentionally omitted because
-# libpng16.so has zlib statically linked.
-"$CLANG" -O2 $INCLUDES \
+# libpng16.so has zlib statically linked. Pass the per-arch sysroot
+# explicitly so the LLVM-19 clang does not depend on its implicit default.
+SYSROOT="$NDK_ROOT/llvm-19/sysroot/aarch64-linux-ohos"
+"$CLANG" --sysroot="$SYSROOT" -O2 $INCLUDES \
   -L"$SO_DIR" \
   -Wl,-rpath=\$ORIGIN \
   -o "$OUT/smoke-test" \
