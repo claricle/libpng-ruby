@@ -195,23 +195,34 @@ jobs:
   # binfmt_misc + qemu-user-static. Verification (dockerharmony) runs
   # natively because the arm64 rootfs matches the host architecture.
   #
-  # Informational while OpenHarmony's daily_build CDN refuses the LLVM-19
-  # snapshot downloads (HTTP 403 since the 2026-11-01 build was purged);
-  # remove continue-on-error once setup-ndk.sh can download a toolchain.
+  # The NDK is the digest-locked OCI artifact pinned in
+  # ext/ohos/toolchain.lock (see ext/ohos/setup-ndk.sh); newer snapshots are
+  # proposed by the scheduled ohos-toolchain workflow, never fetched here.
   build_ohos:
     name: build aarch64-linux-ohos (NDK)
     runs-on: ubuntu-24.04-arm
     needs: prepare
-    continue-on-error: true
+    permissions:
+      contents: read
+      packages: read
     steps:
     - uses: actions/checkout@v4
 
     - name: Install host-side tools
-      # These are used for: NDK setup (curl/jq/unzip), artifact prep
-      # (file), and dockerharmony verification (docker is preinstalled).
+      # These are used for: artifact prep (file) and dockerharmony
+      # verification (docker is preinstalled).
       run: |
         sudo apt-get update
-        sudo apt-get install -y curl jq unzip file
+        sudo apt-get install -y file
+
+    - name: Install oras
+      uses: oras-project/setup-oras@v1
+
+    - name: Login to ghcr.io (OHOS toolchain artifact)
+      run: echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        GITHUB_ACTOR: ${{ github.actor }}
 
     - name: Register binfmt for amd64 docker emulation
       # The OHOS NDK is x86_64-only. We run the entire build inside an
@@ -225,9 +236,9 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ext/ohos/ndk
-        key: ohos-ndk-${{ hashFiles('ext/ohos/setup-ndk.sh') }}
+        key: ohos-ndk-${{ hashFiles('ext/ohos/toolchain.lock') }}
 
-    - name: Setup OHOS NDK (host-side; only curl/jq/unzip needed)
+    - name: Setup OHOS NDK (digest-locked OCI artifact via oras)
       if: steps.cache-ndk.outputs.cache-hit != 'true'
       run: sh ext/ohos/setup-ndk.sh --prefix ext/ohos/ndk
 

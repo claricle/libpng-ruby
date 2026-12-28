@@ -1,0 +1,27 @@
+# Pinned OHOS NDK toolchain for aarch64-linux-ohos builds.
+#
+# Managed by the "ohos-toolchain" workflow (.github/workflows/ohos-toolchain.yml):
+# ext/ohos/setup-ndk.sh pulls the digest-locked OCI artifact below from
+# ghcr.io/claricle/ohos-ndk and verifies the layer SHA-256 before extracting.
+# Builds never query OpenHarmony's daily_build API; only the scheduled
+# ohos-toolchain workflow does, and it opens a PR bumping this file when a
+# newer snapshot becomes downloadable.
+#
+# Artifact assembled from:
+#   SDK:           26.0.0.38
+#   LLVM:          19.1.4-79830f
+#   sysroot source: sdk
+
+OCI_REPOSITORY=ghcr.io/claricle/ohos-ndk
+OCI_TAG=ohos-ndk-26.0.0.38-19.1.4-79830f
+OCI_DIGEST=sha256:22dbdda9513eea958df23e61428c20b1bef08f9ebbab5eb1657e2d1e3997ba7a
+ARTIFACT_SHA256=db1ddacd1a57fb02f7c2d5308436cace2e84d2230a86071bfa572b073cecf372
+ARTIFACT_SIZE=1696045919
+
+SDK_VERSION=26.0.0.38
+SDK_SOURCE_URL=https://repo.huaweicloud.com/openharmony/os/7.0-Release/ohos-sdk-windows_linux-public.tar.gz
+SDK_SOURCE_SHA256=130a438cbcddd46a2a5b09ee9925339cddf4cca99223329b860f96a5c72f338f
+LLVM_VERSION=19.1.4-79830f
+LLVM_SOURCE_URL=https://repo.huaweicloud.com/openharmony/compiler/clang/19.1.4-79830f/linux/clang_linux-x86_64-79830f-20260223.tar.gz
+LLVM_SOURCE_SHA256=b718e3402be9ef07f42c7a3167332cd9b4e9d340166fae65c84dd72b494bf3fc
+SYSROOT_SOURCE=sdk

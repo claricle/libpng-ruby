@@ -1,13 +1,21 @@
 #!/bin/sh
-# Downloads the OHOS NDK (ohos-sdk-public + LLVM-19) into a prefix dir.
+# Downloads the pinned OHOS NDK toolchain (ohos-sdk + LLVM-19 + sysroot) into
+# a prefix dir, from the digest-locked OCI artifact recorded in
+# ext/ohos/toolchain.lock.
+#
+# Builds never query OpenHarmony's daily_build API: the pinned artifact in
+# ghcr.io/claricle/ohos-ndk is pulled by manifest digest and its layer is
+# SHA-256 verified before extraction. The scheduled "ohos-toolchain" workflow
+# (.github/workflows/ohos-toolchain.yml) is the only place that discovers
+# newer daily_build snapshots, republishes the artifact and opens a PR
+# bumping toolchain.lock.
+#
+# Requires: oras (https://oras.land/cli/; oras-project/setup-oras in CI),
+# tar, and either sha256sum or shasum. If the ghcr package is private, run
+#   oras login ghcr.io
+# once beforehand.
+#
 # Idempotent: skips if the destination already has the critical files.
-#
-# Adapted from https://github.com/hqzing/ohos-node/blob/main/build.sh
-#
-# The OHOS NDK clang is an x86_64-linux binary. On an arm64 host this
-# script still produces the right output (the files are placed at the
-# expected paths); running the NDK binaries later requires binfmt_misc
-# + qemu-user-static, registered separately in CI.
 #
 # Usage:
 #   ./setup-ndk.sh [--prefix <dir>]
@@ -22,111 +30,90 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Resolve to absolute path. Relative paths break `ln -s` below: symlink
-# targets are interpreted relative to the SYMLINK's location, not the
-# script's cwd. A relative $PREFIX would create a dangling symlink.
+# Resolve to an absolute path so the relative sysroot symlink below is
+# created correctly (and still resolves when the tree is mounted inside the
+# docker build container at a different path).
 mkdir -p "$PREFIX"
 PREFIX="$(cd "$PREFIX" && pwd)"
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+LOCK="${NDK_TOOLCHAIN_LOCK:-$SCRIPT_DIR/toolchain.lock}"
 
 SDK_DIR="$PREFIX/ohos-sdk/linux"
 LLVM_DIR="$PREFIX/llvm-19/llvm"
 SYSROOT_DIR="$PREFIX/llvm-19/sysroot"
+ARCH_SYSROOT="$SYSROOT_DIR/aarch64-linux-ohos"
 
-# Critical-path checks. If all four exist, declare victory.
+# Critical-path checks. If all of them exist, declare victory.
 if [ -f "$SDK_DIR/toolchains/lib/binary-sign-tool" ] \
-  && [ -f "$SDK_DIR/build/cmake/ohos.toolchain.cmake" ] \
+  && [ -f "$SDK_DIR/native/build/cmake/ohos.toolchain.cmake" ] \
   && [ -f "$LLVM_DIR/bin/aarch64-unknown-linux-ohos-clang" ] \
-  && [ -d "$SYSROOT_DIR/usr/lib/aarch64-linux-ohos" ]; then
+  && [ -d "$ARCH_SYSROOT/usr/lib/aarch64-linux-ohos" ] \
+  && [ -L "$SDK_DIR/native/sysroot" ]; then
   echo "setup-ndk: NDK already present at $PREFIX"
   exit 0
 fi
 
-command -v curl >/dev/null || { echo "setup-ndk: curl required" >&2; exit 1; }
-command -v jq   >/dev/null || { echo "setup-ndk: jq required" >&2; exit 1; }
-command -v tar  >/dev/null || { echo "setup-ndk: tar required" >&2; exit 1; }
-command -v unzip >/dev/null || { echo "setup-ndk: unzip required" >&2; exit 1; }
+[ -f "$LOCK" ] || { echo "setup-ndk: missing toolchain lock file: $LOCK" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$LOCK"
+: "${OCI_REPOSITORY:?toolchain.lock must define OCI_REPOSITORY}"
+: "${OCI_DIGEST:?toolchain.lock must define OCI_DIGEST}"
+: "${ARTIFACT_SHA256:?toolchain.lock must define ARTIFACT_SHA256}"
+
+command -v oras >/dev/null || {
+  echo "setup-ndk: oras required (https://oras.land/cli/; oras-project/setup-oras in CI)" >&2
+  exit 1
+}
+command -v tar >/dev/null || { echo "setup-ndk: tar required" >&2; exit 1; }
 
 mkdir -p "$PREFIX"
 TMP=$(mktemp -d "$PREFIX/.setup-ndk.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-query_component() {
-  component=$1
-  curl --retry 5 --retry-delay 5 --retry-all-errors -fsSL \
-    'https://dcp.openharmony.cn/api/daily_build/build/list/component' \
-    -H 'Accept: application/json, text/plain, */*' \
-    -H 'Content-Type: application/json' \
-    --data-raw '{"projectName":"openharmony","branch":"master","pageNum":1,"pageSize":10,"deviceLevel":"","component":"'"${component}"'","type":1,"startTime":"2025080100000000","endTime":"20990101235959","sortType":"","sortField":"","hardwareBoard":"","buildStatus":"success","buildFailReason":"","withDomain":1}'
+echo "setup-ndk: pulling ${OCI_REPOSITORY}@${OCI_DIGEST}"
+( cd "$TMP" && oras pull "${OCI_REPOSITORY}@${OCI_DIGEST}" )
+
+ARTIFACT="$TMP/ohos-ndk.tar.gz"
+[ -f "$ARTIFACT" ] || {
+  echo "setup-ndk: OCI artifact did not contain ohos-ndk.tar.gz" >&2
+  ls -la "$TMP" >&2
+  exit 1
 }
 
-# Curl download helper with retries (the OHOS CDN sometimes resets connections).
-dl() {
-  curl --retry 5 --retry-delay 10 --retry-all-errors -fL "$1" -o "$2"
-}
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL_SHA=$(sha256sum "$ARTIFACT" | awk '{print $1}')
+else
+  ACTUAL_SHA=$(shasum -a 256 "$ARTIFACT" | awk '{print $1}')
+fi
+if [ "$ACTUAL_SHA" != "$ARTIFACT_SHA256" ]; then
+  echo "setup-ndk: SHA-256 mismatch for ohos-ndk.tar.gz" >&2
+  echo "  expected: $ARTIFACT_SHA256" >&2
+  echo "  actual:   $ACTUAL_SHA" >&2
+  exit 1
+fi
+echo "setup-ndk: verified SHA-256 $ACTUAL_SHA"
 
-echo "setup-ndk: querying daily_build API for ohos-sdk-public..."
-sdk_url=$(query_component "ohos-sdk-public" | jq -r '.data.list.dataList[0].obsPath')
-[ -n "$sdk_url" ] || { echo "setup-ndk: failed to resolve sdk URL" >&2; exit 1; }
-echo "setup-ndk: downloading $sdk_url"
-dl "$sdk_url" "$TMP/ohos-sdk-public.tar.gz"
-# The SDK tarball already contains ohos-sdk/{linux,windows,ohos}/ at the
-# top level. Extract straight into $PREFIX so $PREFIX/ohos-sdk/linux/ ends
-# up at the expected path (extracting into $PREFIX/ohos-sdk would create
-# $PREFIX/ohos-sdk/ohos-sdk/linux/ -- which broke CI run 1).
-tar -zxf "$TMP/ohos-sdk-public.tar.gz" -C "$PREFIX"
-# Drop non-linux variants to keep the cache small.
-rm -rf "$PREFIX/ohos-sdk/windows" "$PREFIX/ohos-sdk/ohos" 2>/dev/null || true
-cd "$PREFIX/ohos-sdk/linux"
-# The SDK ships multiple zips: toolchains-*.zip (binary-sign-tool etc.)
-# and native-*.zip (ohos.toolchain.cmake, build-tools/cmake). Unzip them
-# all so the NDK class can find both toolchains/lib/binary-sign-tool and
-# native/build/cmake/ohos.toolchain.cmake.
-for z in *.zip; do
-  [ -e "$z" ] || continue
-  unzip -q "$z"
-  rm -f "$z"
-done
-cd -
-
-echo "setup-ndk: querying daily_build API for LLVM-19..."
-llvm_url=$(query_component "LLVM-19" | jq -r '.data.list.dataList[0].obsPath')
-[ -n "$llvm_url" ] || { echo "setup-ndk: failed to resolve LLVM-19 URL" >&2; exit 1; }
-echo "setup-ndk: downloading $llvm_url"
-dl "$llvm_url" "$TMP/LLVM-19.tar.gz"
-# LLVM-19 tarball extracts to ./llvm-linux-x86_64.tar.gz + ./ohos-sysroot.tar.gz
-# at the top level. Extract straight into $PREFIX/llvm-19/ so the inner
-# tarballs land where the next step expects them.
-mkdir -p "$PREFIX/llvm-19"
-tar -zxf "$TMP/LLVM-19.tar.gz" -C "$PREFIX/llvm-19"
-cd "$PREFIX/llvm-19"
-tar -zxf llvm-linux-x86_64.tar.gz
-rm -rf llvm-linux-x86_64.tar.gz
-# ohos-sysroot.tar.gz already contains sysroot/ at the top level (per
-# ohos-node/build.sh). Extract directly into $PREFIX/llvm-19/ -- NOT into
-# $PREFIX/llvm-19/sysroot/ (that would create a nested sysroot/sysroot/
-# and break the SDK-sysroot symlink below).
-tar -zxf ohos-sysroot.tar.gz
-rm -rf ohos-sysroot.tar.gz
-cd -
+# The tarball holds the complete layout:
+#   ohos-sdk/linux/{toolchains,native}/  (binary-sign-tool, ohos.toolchain.cmake,
+#                                         bundled cmake + llvm)
+#   llvm-19/llvm/                        (LLVM-19 clang)
+#   llvm-19/sysroot/aarch64-linux-ohos/  (per-arch sysroot: headers + libs)
+tar -zxf "$ARTIFACT" -C "$PREFIX"
 
 echo "setup-ndk: NDK ready at $PREFIX"
 # The OHOS toolchain (ohos.toolchain.cmake) resolves CMAKE_SYSROOT relative
-# to its own location: ohos-sdk/linux/native/sysroot/. That sysroot uses the
-# MULTIARCH layout (usr/include/aarch64-linux-ohos/bits/...), but the
-# toolchain expects the PER-ARCH layout (sysroot/usr/include/bits/...).
+# to its own location: ohos-sdk/linux/native/sysroot/. The SDK's own sysroot
+# uses the MULTIARCH layout (usr/include/aarch64-linux-ohos/bits/...), but
+# the toolchain expects the PER-ARCH layout (usr/include/bits/...). Point
+# native/sysroot at the artifact's per-arch aarch64-linux-ohos sysroot.
 #
-# The LLVM-19 tarball ships per-arch sysroots at llvm-19/sysroot/<arch>/.
-# Symlink the SDK's multiarch sysroot to the per-arch aarch64 sysroot so
-# the toolchain finds bits/alltypes.h and friends at the expected paths.
-#
-# IMPORTANT: use a RELATIVE symlink target. The build itself runs inside
-# a docker container that mounts $PREFIX at a different absolute path
-# (/work/...) than the host (/home/runner/...). An absolute target would
-# dangle inside the container; a relative target resolves correctly in
-# both contexts.
-ARCH_SYSROOT="$PREFIX/llvm-19/sysroot/aarch64-linux-ohos"
-NATIVE_DIR="$PREFIX/ohos-sdk/linux/native"
-if [ -d "$ARCH_SYSROOT/usr/include" ] && [ -d "$NATIVE_DIR/sysroot" ]; then
+# IMPORTANT: use a RELATIVE symlink target. The build itself runs inside a
+# docker container that mounts $PREFIX at a different absolute path (/work/...)
+# than the host. An absolute target would dangle inside the container; a
+# relative target resolves correctly in both contexts.
+NATIVE_DIR="$SDK_DIR/native"
+if [ -d "$ARCH_SYSROOT/usr/include" ] && [ -d "$NATIVE_DIR" ]; then
   rm -rf "$NATIVE_DIR/sysroot"
   ln -s "../../../llvm-19/sysroot/aarch64-linux-ohos" "$NATIVE_DIR/sysroot"
 else
@@ -135,6 +122,6 @@ fi
 echo "setup-ndk: locating critical files..."
 find "$PREFIX" -maxdepth 9 \( -name 'ohos.toolchain.cmake' -o -name 'binary-sign-tool' -o -name 'aarch64-unknown-linux-ohos-clang' -o -name 'alltypes.h' \) -print | head -20
 echo "setup-ndk: SDK sysroot is symlink to:"
-readlink "$PREFIX/ohos-sdk/linux/native/sysroot" 2>&1 || echo "(not a symlink)"
+readlink "$SDK_DIR/native/sysroot" 2>&1 || echo "(not a symlink)"
 echo "setup-ndk: SDK sysroot/usr/lib/ contents:"
-ls "$PREFIX/ohos-sdk/linux/native/sysroot/usr/lib" 2>&1 | head -10
+ls "$SDK_DIR/native/sysroot/usr/lib" 2>&1 | head -10
