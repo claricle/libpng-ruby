@@ -7,6 +7,17 @@ This gem follows a `{LIBPNG_VERSION}.{LIBPNG_RUBY_ITERATION}` version
 scheme. `LIBPNG_VERSION` is the upstream libpng release; `ITERATION`
 bumps for Ruby-side changes and resets to 0 when LIBPNG_VERSION bumps.
 
+## [1.6.58.8] - 2026-12-28
+
+### Changed
+- OHOS (`aarch64-linux-ohos`) builds now use a pinned, digest-locked OHOS
+  NDK + LLVM-19 toolchain pulled from the `ghcr.io/claricle/ohos-ndk` OCI
+  artifact (`ext/ohos/toolchain.lock`) and verified by SHA-256 before
+  extraction. The OpenHarmony `daily_build` API is no longer consulted in
+  the build path (a weekly refresh workflow probes it and opens a digest
+  bump PR). The OHOS leg is blocking again (`continue-on-error` removed)
+  and ships the `aarch64-linux-ohos` platform gem.
+
 ## [1.6.58.7] - 2026-12-26
 
 ### Changed
