@@ -21,11 +21,9 @@ on:
 
 # contents: write is needed for workflow_dispatch to push the bump commit + tag.
 # id-token: write is required for RubyGems.org Trusted Publishing (OIDC).
-# packages: read is needed for build_ohos to pull the OHOS toolchain artifact.
 permissions:
   contents: write
   id-token: write
-  packages: read
 
 jobs:
   bump:
@@ -245,30 +243,26 @@ jobs:
           path: pkg/*.gem
 
   # OHOS NDK cross-compile. See build.yml's build_ohos job for full notes.
-  # The NDK is the digest-locked OCI artifact pinned in
-  # ext/ohos/toolchain.lock (see ext/ohos/setup-ndk.sh).
+  # The NDK tarballs are sha256-pinned in ext/ohos/toolchain.lock and
+  # downloaded from the openharmony-rs community mirrors by
+  # ext/ohos/setup-ndk.sh.
   build_ohos:
     needs: bump
     if: always() && !cancelled() && !failure() && (needs.bump.result == 'success' || needs.bump.result == 'skipped')
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.bump.outputs.sha || github.ref }}
 
       - name: Install host-side tools
+        # file for artifact prep, unzip for the pinned SDK zips. Print the
+        # free disk: the OHOS SDK download is a ~3.4 GB split tarball.
         run: |
+          df -h /
           sudo apt-get update
-          sudo apt-get install -y file
-
-      - name: Install oras
-        uses: oras-project/setup-oras@v1
-
-      - name: Login to ghcr.io (OHOS toolchain artifact)
-        run: echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_ACTOR: ${{ github.actor }}
+          sudo apt-get install -y file unzip
 
       - name: Register binfmt for amd64 docker emulation
         run: docker run --privileged --rm tonistiigi/binfmt --install amd64
@@ -280,7 +274,7 @@ jobs:
           path: ext/ohos/ndk
           key: ohos-ndk-${{ hashFiles('ext/ohos/toolchain.lock') }}
 
-      - name: Setup OHOS NDK
+      - name: Setup OHOS NDK (sha256-pinned mirror tarballs)
         if: steps.cache-ndk.outputs.cache-hit != 'true'
         run: sh ext/ohos/setup-ndk.sh --prefix ext/ohos/ndk
 

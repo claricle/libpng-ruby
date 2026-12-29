@@ -36,10 +36,9 @@ loaded via `autoload` from `lib/libpng.rb`. **Never use `require_relative`
 | `lib/libpng/ohos/code_signer.rb` | `OHOS::CodeSigner` -- wraps `binary-sign-tool sign -selfSign 1`. Pure-data `#sign_command` is testable without invoking the tool |
 | `lib/libpng/ohos/recipe.rb` | `OHOS::Recipe < Libpng::Recipe` -- orchestrates NDK setup, zlib build, libpng cross-compile with `ohos.toolchain.cmake`, and post-install signing |
 | `ext/extconf.rb` | Gem extension entry. Calls `Libpng::Recipe.for_target(ENV['target_platform']).new`, then emits a dummy Makefile |
-| `ext/ohos/setup-ndk.sh` | Pulls the pinned OHOS NDK toolchain (SDK + LLVM-19 + sysroot) from the digest-locked OCI artifact in `ext/ohos/toolchain.lock` (`ghcr.io/claricle/ohos-ndk`, via `oras`), verifies SHA-256, extracts. Idempotent |
-| `ext/ohos/toolchain.lock` | Pinned toolchain: OCI manifest digest + artifact SHA-256 + source URLs/SHA-256. Bumped only by the `ohos-toolchain` workflow PR |
-| `ext/ohos/toolchain-pack.sh` | Assembles the `ohos-ndk.tar.gz` artifact from pinned sources (used by the `ohos-toolchain` workflow) |
-| `ext/ohos/toolchain-refresh.py` | `ohos-toolchain` workflow helper: probes OpenHarmony `daily_build`, writes/PRs `toolchain.lock` |
+| `ext/ohos/setup-ndk.sh` | Downloads the pinned OHOS NDK toolchain (SDK + LLVM-19 + sysroot) from the sha256-pinned openharmony-rs community mirror releases recorded in `ext/ohos/toolchain.lock` (GitHub Releases tarballs; SDK split into `.aa`/`.ab`), verifies SHA-256, extracts, synthesizes the per-arch sysroot. Idempotent |
+| `ext/ohos/toolchain.lock` | Pinned toolchain (source of truth): mirror repo/tag/asset + upstream source SHA-256 pins. Bumped only by the `ohos-toolchain` workflow PR/issue |
+| `ext/ohos/toolchain-refresh.py` | `ohos-toolchain` workflow helper: compares the mirrors' latest releases (`toolchains.json` + SDK release tag) with `toolchain.lock` and opens a PR (LLVM) or issue (SDK) when newer |
 | `ext/ohos/smoke-test.c` | Minimal libpng round-trip test, cross-compiled with NDK clang and run inside dockerharmony |
 | `ext/ohos/verify-prepare.sh` | Cross-compiles smoke-test, bundles signed `.so` + SONAME symlinks for dockerharmony |
 
@@ -91,12 +90,14 @@ OHOS uses a dedicated `build_ohos` CI job (see `.github/workflows/build.yml`)
 that runs on `ubuntu-24.04-arm`. The NDK's clang and `binary-sign-tool` are
 x86_64 ELF and run via `binfmt_misc` + `qemu-user-static`. The job:
 
-1. Pulls the pinned OHOS NDK toolchain via `ext/ohos/setup-ndk.sh` from the
-   digest-locked OCI artifact recorded in `ext/ohos/toolchain.lock`
-   (`ghcr.io/claricle/ohos-ndk`, pushed by the scheduled `ohos-toolchain`
-   workflow; SHA-256 verified before extracting, cached across runs by
-   `actions/cache@v4`). Builds never query OpenHarmony's `daily_build` API —
-   only the `ohos-toolchain` refresh workflow does.
+1. Downloads the pinned OHOS NDK toolchain via `ext/ohos/setup-ndk.sh` from
+   the openharmony-rs community mirror releases (GitHub Releases tarballs for
+   `openharmony-rs/ohos-sdk` and `openharmony-rs/ohos-llvm-toolchains`)
+   recorded in `ext/ohos/toolchain.lock`; each asset's SHA-256 is verified
+   before extracting and the result is cached across runs by
+   `actions/cache@v4`. Builds never query OpenHarmony's `daily_build` API
+   and need no GHCR credentials — only the scheduled `ohos-toolchain` check
+   workflow reads the mirrors' release metadata.
 2. Runs `rake gem:native:aarch64-linux-ohos`, which delegates to
    `Libpng::OHOS::Recipe` (sets up NDK, builds static zlib, cross-compiles
    libpng with `ohos.toolchain.cmake`, signs the `.so`).

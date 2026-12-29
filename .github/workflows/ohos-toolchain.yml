@@ -2,75 +2,34 @@ name: ohos-toolchain
 
 # Keeps the pinned OHOS NDK toolchain (ext/ohos/toolchain.lock) fresh.
 #
-# This is the ONLY place that talks to OpenHarmony's daily_build API. Build
-# and release workflows never do: ext/ohos/setup-ndk.sh pulls the
-# digest-locked OCI artifact in ext/ohos/toolchain.lock from
-# ghcr.io/claricle/ohos-ndk and verifies its SHA-256 before extracting.
+# The SHA-256 pins in ext/ohos/toolchain.lock are the source of truth for
+# OHOS builds: ext/ohos/setup-ndk.sh downloads exactly those assets from the
+# openharmony-rs community mirrors on GitHub Releases (the SDK split into
+# .aa/.ab parts in openharmony-rs/ohos-sdk; the clang toolchain in
+# openharmony-rs/ohos-llvm-toolchains) and verifies each SHA-256 before
+# extracting. Build and release workflows never query OpenHarmony's
+# daily_build API and need no GHCR credentials.
 #
-# On schedule: probes daily_build for the latest downloadable ohos-sdk-public
-# + LLVM-19 snapshots. When both are downloadable (HTTP 200) and differ from
-# the pinned lock, it assembles the toolchain, pushes a new OCI artifact and
-# opens a PR bumping ext/ohos/toolchain.lock. When no snapshot is
-# downloadable (e.g. the 2026-11 LLVM-19 CDN purge) it is a no-op.
-#
-# On workflow_dispatch action=publish: republishes the artifact from the
-# given source URLs (digest-verified) and rewrites the lock file. Used to
-# (re)create the artifact for the fallback sources (OpenHarmony compiler
-# mirror LLVM-19 + released SDK) while the daily_build LLVM-19 snapshots are
-# unavailable.
+# On schedule this workflow is the only place that looks for updates: it
+# reads toolchains.json from openharmony-rs/ohos-llvm-toolchains and the
+# latest release tag of openharmony-rs/ohos-sdk (ext/ohos/toolchain-refresh.py
+# check). When a newer LLVM toolchain is available and its linux-x86_64 clang
+# asset name + SHA-256 are derivable (toolchains.json + the release's
+# SHA256SUMS), it opens (or updates) a PR rewriting ext/ohos/toolchain.lock.
+# When a newer SDK release exists (its SDK_VERSION label is not derivable
+# from the release metadata), or the LLVM SHA-256 is missing, it opens (or
+# updates) an issue describing the bump instead. When the pins are current
+# it is a no-op.
 
 on:
   schedule:
     - cron: '0 5 * * 1'
   workflow_dispatch:
-    inputs:
-      action:
-        description: 'refresh (probe daily_build) or publish (assemble from the given sources)'
-        type: choice
-        options: [refresh, publish]
-        default: refresh
-      sdk_url:
-        description: 'SDK tarball URL (publish)'
-        type: string
-        default: 'https://repo.huaweicloud.com/openharmony/os/7.0-Release/ohos-sdk-windows_linux-public.tar.gz'
-      sdk_sha256:
-        description: 'SDK tarball SHA-256 (publish)'
-        type: string
-        default: '130a438cbcddd46a2a5b09ee9925339cddf4cca99223329b860f96a5c72f338f'
-      sdk_version:
-        description: 'SDK version label (publish)'
-        type: string
-        default: '26.0.0.38'
-      llvm_url:
-        description: 'LLVM-19 tarball URL (publish)'
-        type: string
-        default: 'https://repo.huaweicloud.com/openharmony/compiler/clang/19.1.4-79830f/linux/clang_linux-x86_64-79830f-20260223.tar.gz'
-      llvm_sha256:
-        description: 'LLVM-19 tarball SHA-256 (publish)'
-        type: string
-        default: 'b718e3402be9ef07f42c7a3167332cd9b4e9d340166fae65c84dd72b494bf3fc'
-      llvm_version:
-        description: 'LLVM version label (publish)'
-        type: string
-        default: '19.1.4-79830f'
-      sysroot_source:
-        description: 'sysroot source (publish)'
-        type: choice
-        options: [sdk, llvm]
-        default: sdk
-      tag:
-        description: 'OCI tag override (publish; default derives from versions)'
-        type: string
-        default: ''
-      open_pr:
-        description: 'open a PR updating ext/ohos/toolchain.lock'
-        type: boolean
-        default: true
 
 permissions:
   contents: write
-  packages: write
   pull-requests: write
+  issues: write
 
 jobs:
   toolchain:
@@ -78,88 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install oras
-        uses: oras-project/setup-oras@v1
-
-      - name: Login to ghcr.io
-        run: |
-          echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+      - name: Check openharmony-rs mirrors against ext/ohos/toolchain.lock
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_ACTOR: ${{ github.actor }}
-
-      - name: Resolve toolchain sources
-        id: resolve
-        env:
-          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'refresh' }}
-          INPUT_SDK_URL: ${{ inputs.sdk_url }}
-          INPUT_SDK_SHA256: ${{ inputs.sdk_sha256 }}
-          INPUT_SDK_VERSION: ${{ inputs.sdk_version }}
-          INPUT_LLVM_URL: ${{ inputs.llvm_url }}
-          INPUT_LLVM_SHA256: ${{ inputs.llvm_sha256 }}
-          INPUT_LLVM_VERSION: ${{ inputs.llvm_version }}
-          INPUT_SYSROOT_SOURCE: ${{ inputs.sysroot_source }}
-          INPUT_TAG: ${{ inputs.tag }}
-        run: python3 ext/ohos/toolchain-refresh.py resolve
-
-      - name: Pack OHOS toolchain artifact
-        id: pack
-        if: steps.resolve.outputs.update == 'true'
-        env:
-          SDK_SOURCE_URL: ${{ steps.resolve.outputs.sdk_url }}
-          SDK_SOURCE_SHA256: ${{ steps.resolve.outputs.sdk_sha256 }}
-          LLVM_SOURCE_URL: ${{ steps.resolve.outputs.llvm_url }}
-          LLVM_SOURCE_SHA256: ${{ steps.resolve.outputs.llvm_sha256 }}
-          SYSROOT_SOURCE: ${{ steps.resolve.outputs.sysroot_source }}
-        run: bash ext/ohos/toolchain-pack.sh
-
-      - name: Push OCI artifact
-        id: push
-        if: steps.resolve.outputs.update == 'true'
-        env:
-          TOOLCHAIN_TAG: ${{ steps.resolve.outputs.toolchain_tag }}
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/claricle/ohos-ndk:${TOOLCHAIN_TAG}"
-          oras push "$ref" \
-            --artifact-type application/vnd.claricle.ohos-ndk.v1 \
-            "ohos-ndk.tar.gz:application/vnd.claricle.ohos-ndk.layer.v1.tar+gzip"
-          digest=$(oras resolve "$ref")
-          echo "Pushed ${ref} ${digest}"
-          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
-
-      - name: Write toolchain.lock
-        if: steps.resolve.outputs.update == 'true'
-        env:
-          TOOLCHAIN_TAG: ${{ steps.resolve.outputs.toolchain_tag }}
-          OCI_DIGEST: ${{ steps.push.outputs.digest }}
-          ARTIFACT_SHA256: ${{ steps.pack.outputs.artifact_sha256 }}
-          ARTIFACT_SIZE: ${{ steps.pack.outputs.artifact_size }}
-          SDK_VERSION: ${{ steps.resolve.outputs.sdk_version }}
-          SDK_URL: ${{ steps.resolve.outputs.sdk_url }}
-          SDK_SHA256: ${{ steps.resolve.outputs.sdk_sha256 }}
-          LLVM_VERSION: ${{ steps.resolve.outputs.llvm_version }}
-          LLVM_URL: ${{ steps.resolve.outputs.llvm_url }}
-          LLVM_SHA256: ${{ steps.resolve.outputs.llvm_sha256 }}
-          SYSROOT_SOURCE: ${{ steps.resolve.outputs.sysroot_source }}
-        run: |
-          python3 ext/ohos/toolchain-refresh.py write-lock
-          cat ext/ohos/toolchain.lock >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Open PR bumping toolchain.lock
-        if: steps.resolve.outputs.update == 'true' && (github.event_name == 'schedule' || inputs.open_pr)
-        env:
-          TOOLCHAIN_TAG: ${{ steps.resolve.outputs.toolchain_tag }}
-          OCI_DIGEST: ${{ steps.push.outputs.digest }}
-          ARTIFACT_SHA256: ${{ steps.pack.outputs.artifact_sha256 }}
-          ARTIFACT_SIZE: ${{ steps.pack.outputs.artifact_size }}
-          SDK_VERSION: ${{ steps.resolve.outputs.sdk_version }}
-          SDK_URL: ${{ steps.resolve.outputs.sdk_url }}
-          SDK_SHA256: ${{ steps.resolve.outputs.sdk_sha256 }}
-          LLVM_VERSION: ${{ steps.resolve.outputs.llvm_version }}
-          LLVM_URL: ${{ steps.resolve.outputs.llvm_url }}
-          LLVM_SHA256: ${{ steps.resolve.outputs.llvm_sha256 }}
-          SYSROOT_SOURCE: ${{ steps.resolve.outputs.sysroot_source }}
-          PR_REASON: ${{ github.event_name == 'schedule' && 'scheduled daily_build refresh' || 'workflow_dispatch publish' }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 ext/ohos/toolchain-refresh.py open-pr
+        run: python3 ext/ohos/toolchain-refresh.py check
